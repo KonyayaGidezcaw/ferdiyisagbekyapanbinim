@@ -1,0 +1,893 @@
+--[[
+    FMARWARES CLIENT // PRO BUILD (v7)
+    - Menü Aç / Kapa : RightShift
+    - Aimbot Tuşu    : MouseButton4 (Basılı tutunca aktif)
+    - Aim Lock Tuşu  : Q
+    - Özellikler     : Aimbot (FOV + Smooth 1.00 -> 0.01), Spin, Silah & Gem Dump/Grab,
+                       Wallhack (ESP), Skin Changer, Elmas/Para/Altın
+]]
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local GuiService = game:GetService("GuiService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local StarterPack = game:GetService("StarterPack")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+
+local LocalPlayer = Players.LocalPlayer
+
+local State = {
+    MenuOpen = true,
+    Expanded = false,
+    Tab = "Aimbot",
+    TeamCheck = true,
+
+    -- Aimbot (Smooth: 1.00 = en yumuşak, 0.01 = en hızlı/sert)
+    AimEnabled = true,
+    AimLock = false,
+    Triggerbot = false,
+    AutoShoot = false,
+    ShowFOV = true,
+    FOV = 140,
+    Smooth = 0.25, -- 1.00 ile 0.01 arası
+    TargetPart = "Head",
+    AimKey = Enum.UserInputType.MouseButton4,
+    LockKey = Enum.KeyCode.Q,
+    HoldingAim = false,
+    LockedPlayer = nil,
+
+    -- Spin
+    SpinEnabled = false,
+    SpinSpeed = 18,
+
+    -- Visuals
+    EspEnabled = true,
+    EspBoxes = true,
+    EspNames = true,
+    EspDistance = true,
+    MaxDistance = 1500,
+
+    -- Skin Changer
+    SkinEnabled = false,
+    NeonAccent = true,
+    PresetIndex = 1,
+
+    -- Economy & Weapon/Gem Dumper
+    EconomyEnabled = true,
+    Diamonds = 500000,
+    Cash = 2500000,
+    Gold = 750000,
+    AutoGrabWeapons = false,
+    DumpedWeapons = {},
+    DumpedGems = {},
+
+    -- Timers
+    LastTrigger = 0,
+    LastShot = 0,
+    LastSkin = 0,
+    LastEconomy = 0,
+    LastGrab = 0
+}
+
+local SkinPresets = {
+    { Name = "Fmarwares Mor", Body = Color3.fromRGB(118, 48, 224), Accent = Color3.fromRGB(185, 0, 255) },
+    { Name = "Siber Siyan", Body = Color3.fromRGB(15, 23, 42), Accent = Color3.fromRGB(0, 255, 255) },
+    { Name = "Kızıl Operasyon", Body = Color3.fromRGB(30, 13, 19), Accent = Color3.fromRGB(239, 68, 68) }
+}
+
+local function GetCamera()
+    return workspace.CurrentCamera
+end
+
+local function IsEnemy(plr)
+    if not plr or plr == LocalPlayer then return false end
+    if not State.TeamCheck then return true end
+    if LocalPlayer.Team and plr.Team then return plr.Team ~= LocalPlayer.Team end
+    if LocalPlayer.TeamColor and plr.TeamColor then return plr.TeamColor ~= LocalPlayer.TeamColor end
+    return true
+end
+
+local function GetRigData(plr)
+    local char = plr and plr.Character
+    if not char then return nil end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    if not hum or hum.Health <= 0 then return nil end
+    local part = char:FindFirstChild(State.TargetPart)
+        or char:FindFirstChild("HumanoidRootPart")
+        or char:FindFirstChild("Head")
+    local root = char:FindFirstChild("HumanoidRootPart") or part
+    if not part or not root then return nil end
+    return { Player = plr, Character = char, Humanoid = hum, AimPart = part, RootPart = root }
+end
+
+local function GetAimTarget()
+    local cam = GetCamera()
+    if not cam then return nil end
+
+    if State.AimLock and State.LockedPlayer and State.LockedPlayer.Parent and IsEnemy(State.LockedPlayer) then
+        local locked = GetRigData(State.LockedPlayer)
+        if locked then return locked end
+        State.LockedPlayer = nil
+    end
+
+    local mouse = UserInputService:GetMouseLocation()
+    local best, bestDist = nil, State.FOV
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if IsEnemy(plr) then
+            local data = GetRigData(plr)
+            if data then
+                local sp, onScreen = cam:WorldToViewportPoint(data.AimPart.Position)
+                if onScreen and sp.Z > 0 then
+                    local d = (Vector2.new(sp.X, sp.Y) - Vector2.new(mouse.X, mouse.Y)).Magnitude
+                    if d <= bestDist then
+                        bestDist = d
+                        best = data
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+-- Smooth 1.00 (çok yumuşak/yavaş) -> 0.01 (çok hızlı/sert) dönüşümü
+local function GetSmoothAlpha(smoothVal)
+    local clamped = math.clamp(tonumber(smoothVal) or 0.25, 0.01, 1.00)
+    local t = (1.00 - clamped) / 0.99 -- 1.00 -> 0.0 | 0.01 -> 1.0
+    return math.clamp(0.04 + (t * 0.92), 0.04, 0.96)
+end
+
+local function FirePrimaryClick()
+    local pos = UserInputService:GetMouseLocation()
+    pcall(function()
+        if mouse1press and mouse1release then
+            mouse1press()
+            task.delay(0.02, function() pcall(mouse1release) end)
+        elseif VirtualInputManager then
+            VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 1)
+            task.delay(0.02, function()
+                pcall(function() VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 1) end)
+            end)
+        end
+    end)
+end
+
+local function IsCursorOnEnemy()
+    local cam = GetCamera()
+    if not cam then return false end
+    local pos = UserInputService:GetMouseLocation()
+    local ray = cam:ViewportPointToRay(pos.X, pos.Y)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = LocalPlayer.Character and { LocalPlayer.Character } or {}
+    local hit = workspace:Raycast(ray.Origin, ray.Direction * 2500, params)
+    if not hit or not hit.Instance then return false end
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if IsEnemy(plr) and plr.Character and hit.Instance:IsDescendantOf(plr.Character) then
+            if GetRigData(plr) then return true end
+        end
+    end
+    return false
+end
+
+local function StepSpin(dt)
+    if not State.SpinEnabled then return end
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if root and root:IsA("BasePart") then
+        root.CFrame = root.CFrame * CFrame.Angles(0, math.rad(State.SpinSpeed * 18) * dt, 0)
+    end
+end
+
+local function ApplySkin()
+    if not State.SkinEnabled then return end
+    local char = LocalPlayer.Character
+    if not char then return end
+    local preset = SkinPresets[State.PresetIndex] or SkinPresets[1]
+    for _, part in ipairs(char:GetDescendants()) do
+        if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
+            if State.NeonAccent and (part.Name == "Head" or string.find(string.lower(part.Name), "arm")) then
+                part.Material = Enum.Material.Neon
+                part.Color = preset.Accent
+            else
+                part.Material = Enum.Material.SmoothPlastic
+                part.Color = preset.Body
+            end
+        end
+    end
+end
+
+local function FormatNum(n)
+    local s = tostring(math.floor(tonumber(n) or 0))
+    while true do
+        local k
+        s, k = string.gsub(s, "^(-?%d+)(%d%d%d)", "%1,%2")
+        if k == 0 then break end
+    end
+    return s
+end
+
+local function ClassifyStat(name)
+    local s = string.lower(tostring(name))
+    if string.find(s, "diamond") or string.find(s, "elmas") or string.find(s, "gem") or string.find(s, "crystal") then
+        return "Diamond"
+    elseif string.find(s, "gold") or string.find(s, "altın") or string.find(s, "altin") then
+        return "Gold"
+    elseif string.find(s, "cash") or string.find(s, "money") or string.find(s, "para") or string.find(s, "coin") then
+        return "Cash"
+    end
+    return nil
+end
+
+local function SyncEconomy()
+    if not State.EconomyEnabled then return end
+    for _, folder in ipairs({ LocalPlayer:FindFirstChild("leaderstats"), LocalPlayer }) do
+        if folder then
+            for _, obj in ipairs(folder:GetDescendants()) do
+                if obj:IsA("NumberValue") or obj:IsA("IntValue") then
+                    local kind = ClassifyStat(obj.Name)
+                    if kind == "Diamond" then pcall(function() obj.Value = State.Diamonds end)
+                    elseif kind == "Gold" then pcall(function() obj.Value = State.Gold end)
+                    elseif kind == "Cash" then pcall(function() obj.Value = State.Cash end)
+                    end
+                elseif obj:IsA("StringValue") then
+                    local kind = ClassifyStat(obj.Name)
+                    if kind == "Diamond" then pcall(function() obj.Value = FormatNum(State.Diamonds) end)
+                    elseif kind == "Gold" then pcall(function() obj.Value = FormatNum(State.Gold) end)
+                    elseif kind == "Cash" then pcall(function() obj.Value = FormatNum(State.Cash) end)
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- Silah ve Gem Dump + Ücretsiz Alma Tetikleyicisi
+local function DumpWeaponsAndGems()
+    State.DumpedWeapons = {}
+    State.DumpedGems = {}
+
+    local function ScanContainer(rootObj)
+        if not rootObj then return end
+        for _, inst in ipairs(rootObj:GetDescendants()) do
+            local lname = string.lower(inst.Name)
+            if inst:IsA("Tool") or string.find(lname, "gun") or string.find(lname, "weapon") or string.find(lname, "rifle") or string.find(lname, "pistol") or string.find(lname, "sword") or string.find(lname, "silah") then
+                table.insert(State.DumpedWeapons, inst)
+            elseif string.find(lname, "gem") or string.find(lname, "diamond") or string.find(lname, "elmas") then
+                table.insert(State.DumpedGems, inst)
+            end
+        end
+    end
+
+    pcall(function() ScanContainer(ReplicatedStorage) end)
+    pcall(function() ScanContainer(StarterPack) end)
+    pcall(function() ScanContainer(workspace) end)
+
+    print(string.format("[Fmarwares Client] Dump tamamlandı -> Silah/Tool: %d | Gem/Elmas: %d", #State.DumpedWeapons, #State.DumpedGems))
+    for i = 1, math.min(#State.DumpedWeapons, 15) do
+        print("  [Silah]", State.DumpedWeapons[i].Name)
+    end
+end
+
+local function ClaimDumpedWeaponsAndGems()
+    if #State.DumpedWeapons == 0 and #State.DumpedGems == 0 then
+        DumpWeaponsAndGems()
+    end
+
+    -- Gem/Elmas değerini yükselt ve senkronize et
+    State.Diamonds = State.Diamonds + 250000
+    SyncEconomy()
+
+    local bp = LocalPlayer:FindFirstChildOfClass("Backpack")
+    for _, w in ipairs(State.DumpedWeapons) do
+        if w:IsA("Tool") and bp then
+            pcall(function()
+                if not bp:FindFirstChild(w.Name) then
+                    local clone = w:Clone()
+                    clone.Parent = bp
+                end
+            end)
+        end
+    end
+
+    -- ReplicatedStorage içindeki olası silah/ödül/gem RemoteEvent veya RemoteFunction'ları tetikle
+    pcall(function()
+        for _, rem in ipairs(ReplicatedStorage:GetDescendants()) do
+            if rem:IsA("RemoteEvent") or rem:IsA("RemoteFunction") then
+                local rname = string.lower(rem.Name)
+                if string.find(rname, "buy") or string.find(rname, "equip") or string.find(rname, "give") or string.find(rname, "claim") or string.find(rname, "weapon") or string.find(rname, "gun") or string.find(rname, "gem") or string.find(rname, "diamond") then
+                    for _, w in ipairs(State.DumpedWeapons) do
+                        if rem:IsA("RemoteEvent") then
+                            pcall(function() rem:FireServer(w.Name) end)
+                            pcall(function() rem:FireServer(w) end)
+                        end
+                    end
+                    if rem:IsA("RemoteEvent") then
+                        pcall(function() rem:FireServer("Diamond", State.Diamonds) end)
+                        pcall(function() rem:FireServer("Gem", State.Diamonds) end)
+                    end
+                end
+            end
+        end
+    end)
+end
+
+-- ============================================================================
+-- FMARWARES CLIENT GUI (GARANTİLİ MONTAJ + ANİMASYON)
+-- ============================================================================
+local function CreateGuiSafely()
+    local sg = Instance.new("ScreenGui")
+    sg.Name = "FmarwaresClientV7"
+    sg.ResetOnSpawn = false
+    sg.IgnoreGuiInset = true
+    sg.DisplayOrder = 2147483647
+
+    local mounted = false
+    local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui") or LocalPlayer:WaitForChild("PlayerGui", 5)
+    if pg then
+        local ok = pcall(function()
+            sg.Parent = pg
+        end)
+        if ok and sg.Parent == pg then
+            mounted = true
+        end
+    end
+
+    if not mounted then
+        pcall(function()
+            local cg = game:GetService("CoreGui")
+            sg.Parent = cg
+        end)
+    end
+
+    return sg
+end
+
+local sg = CreateGuiSafely()
+
+local main = Instance.new("Frame")
+main.Name = "FmarwaresWindow"
+main.Size = UDim2.fromOffset(550, 315)
+main.Position = UDim2.fromScale(0.5, 0.5)
+main.AnchorPoint = Vector2.new(0.5, 0.5)
+main.BackgroundColor3 = Color3.fromRGB(12, 10, 21)
+main.BorderSizePixel = 0
+main.Active = true
+main.Draggable = true
+main.ClipsDescendants = true
+main.Visible = State.MenuOpen
+main.Parent = sg
+
+local winScale = Instance.new("UIScale")
+winScale.Scale = 1
+winScale.Parent = main
+
+Instance.new("UICorner", main).CornerRadius = UDim.new(0, 8)
+local winStroke = Instance.new("UIStroke", main)
+winStroke.Color = Color3.fromRGB(185, 0, 255)
+winStroke.Thickness = 1.25
+
+local topGlow = Instance.new("Frame")
+topGlow.Size = UDim2.new(1, 0, 0, 3)
+topGlow.BackgroundColor3 = Color3.new(1, 1, 1)
+topGlow.BorderSizePixel = 0
+topGlow.Parent = main
+
+local glowGrad = Instance.new("UIGradient", topGlow)
+glowGrad.Color = ColorSequence.new({
+    ColorSequenceKeypoint.new(0, Color3.fromRGB(185, 0, 255)),
+    ColorSequenceKeypoint.new(0.5, Color3.fromRGB(0, 255, 255)),
+    ColorSequenceKeypoint.new(1, Color3.fromRGB(120, 42, 224))
+})
+
+local header = Instance.new("Frame")
+header.Size = UDim2.new(1, 0, 0, 36)
+header.Position = UDim2.fromOffset(0, 3)
+header.BackgroundColor3 = Color3.fromRGB(20, 16, 35)
+header.BorderSizePixel = 0
+header.Parent = main
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(0.42, 0, 1, 0)
+title.Position = UDim2.fromOffset(12, 0)
+title.BackgroundTransparency = 1
+title.Text = "Fmarwares client"
+title.TextColor3 = Color3.fromRGB(246, 243, 255)
+title.TextSize = 13
+title.Font = Enum.Font.GothamBold
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = header
+
+local statusBadge = Instance.new("TextLabel")
+statusBadge.Size = UDim2.new(0.55, -10, 0, 22)
+statusBadge.Position = UDim2.new(0.45, 0, 0.5, -11)
+statusBadge.BackgroundColor3 = Color3.fromRGB(30, 24, 48)
+statusBadge.BorderSizePixel = 0
+statusBadge.Text = "RShift: Menü | Mouse4: Aimbot"
+statusBadge.TextColor3 = Color3.fromRGB(0, 255, 255)
+statusBadge.TextSize = 10
+statusBadge.Font = Enum.Font.GothamMedium
+statusBadge.Parent = header
+Instance.new("UICorner", statusBadge).CornerRadius = UDim.new(0, 5)
+
+local sidebar = Instance.new("Frame")
+sidebar.Size = UDim2.new(0, 138, 1, -47)
+sidebar.Position = UDim2.fromOffset(8, 43)
+sidebar.BackgroundColor3 = Color3.fromRGB(17, 13, 29)
+sidebar.BorderSizePixel = 0
+sidebar.Parent = main
+Instance.new("UICorner", sidebar).CornerRadius = UDim.new(0, 6)
+
+local tabBar = Instance.new("Frame")
+tabBar.Size = UDim2.fromOffset(3, 22)
+tabBar.Position = UDim2.fromOffset(3, 10)
+tabBar.BackgroundColor3 = Color3.fromRGB(0, 255, 255)
+tabBar.BorderSizePixel = 0
+tabBar.Parent = sidebar
+Instance.new("UICorner", tabBar).CornerRadius = UDim.new(1, 0)
+
+local card = Instance.new("Frame")
+card.Size = UDim2.new(1, -158, 1, -47)
+card.Position = UDim2.fromOffset(152, 43)
+card.BackgroundColor3 = Color3.fromRGB(19, 15, 32)
+card.BorderSizePixel = 0
+card.ClipsDescendants = true
+card.Parent = main
+Instance.new("UICorner", card).CornerRadius = UDim.new(0, 6)
+
+local page = Instance.new("Frame")
+page.Size = UDim2.new(1, -16, 1, -16)
+page.Position = UDim2.fromOffset(8, 8)
+page.BackgroundTransparency = 1
+page.Parent = card
+
+local function ClearPage()
+    for _, ch in ipairs(page:GetChildren()) do
+        ch:Destroy()
+    end
+end
+
+local function MakeToggle(txt, getter, setter, yPos)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(1, 0, 0, 24)
+    b.Position = UDim2.fromOffset(0, yPos)
+    b.BorderSizePixel = 0
+    b.TextSize = 11
+    b.Font = Enum.Font.GothamBold
+    b.TextColor3 = Color3.fromRGB(245, 242, 255)
+    b.AutoButtonColor = false
+    b.Parent = page
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 5)
+
+    local function Paint()
+        local on = getter()
+        b.Text = txt .. " : " .. (on and "AÇIK" or "KAPALI")
+        TweenService:Create(b, TweenInfo.new(0.14, Enum.EasingStyle.Quad), {
+            BackgroundColor3 = on and Color3.fromRGB(115, 42, 224) or Color3.fromRGB(28, 22, 46)
+        }):Play()
+    end
+
+    Paint()
+    b.MouseButton1Click:Connect(function()
+        setter(not getter())
+        Paint()
+    end)
+end
+
+local function MakeButton(txt, yPos, onClick)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(1, 0, 0, 24)
+    b.Position = UDim2.fromOffset(0, yPos)
+    b.BackgroundColor3 = Color3.fromRGB(36, 28, 58)
+    b.BorderSizePixel = 0
+    b.Text = txt
+    b.TextColor3 = Color3.fromRGB(0, 255, 255)
+    b.TextSize = 11
+    b.Font = Enum.Font.GothamBold
+    b.AutoButtonColor = false
+    b.Parent = page
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 5)
+
+    b.MouseEnter:Connect(function()
+        TweenService:Create(b, TweenInfo.new(0.12), { BackgroundColor3 = Color3.fromRGB(48, 37, 76) }):Play()
+    end)
+    b.MouseLeave:Connect(function()
+        TweenService:Create(b, TweenInfo.new(0.12), { BackgroundColor3 = Color3.fromRGB(36, 28, 58) }):Play()
+    end)
+    b.MouseButton1Click:Connect(onClick)
+end
+
+local function MakeSlider(txt, minVal, maxVal, curVal, decimals, yPos, onChange)
+    local holder = Instance.new("Frame")
+    holder.Size = UDim2.new(1, 0, 0, 34)
+    holder.Position = UDim2.fromOffset(0, yPos)
+    holder.BackgroundTransparency = 1
+    holder.Parent = page
+
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, 0, 0, 14)
+    lbl.BackgroundTransparency = 1
+    lbl.Text = string.format("%s: %s", txt, decimals and string.format("%." .. decimals .. "f", curVal) or tostring(curVal))
+    lbl.TextColor3 = Color3.fromRGB(235, 232, 250)
+    lbl.TextSize = 10
+    lbl.Font = Enum.Font.GothamMedium
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.Parent = holder
+
+    local bar = Instance.new("Frame")
+    bar.Size = UDim2.new(1, 0, 0, 8)
+    bar.Position = UDim2.fromOffset(0, 18)
+    bar.BackgroundColor3 = Color3.fromRGB(12, 10, 20)
+    bar.BorderSizePixel = 0
+    bar.Parent = holder
+    Instance.new("UICorner", bar).CornerRadius = UDim.new(1, 0)
+
+    local fill = Instance.new("Frame")
+    local pct = math.clamp((curVal - minVal) / math.max(maxVal - minVal, 0.0001), 0, 1)
+    fill.Size = UDim2.new(pct, 0, 1, 0)
+    fill.BackgroundColor3 = Color3.fromRGB(185, 0, 255)
+    fill.BorderSizePixel = 0
+    fill.Parent = bar
+    Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+
+    local dragging = false
+    local function ApplyInput(inp)
+        local rel = math.clamp((inp.Position.X - bar.AbsolutePosition.X) / math.max(bar.AbsoluteSize.X, 1), 0, 1)
+        local val = minVal + (maxVal - minVal) * rel
+        if decimals and decimals > 0 then
+            local mult = 10 ^ decimals
+            val = math.floor(val * mult + 0.5) / mult
+            lbl.Text = string.format("%s: %." .. decimals .. "f", txt, val)
+        else
+            val = math.floor(val + 0.5)
+            lbl.Text = string.format("%s: %d", txt, val)
+        end
+        fill.Size = UDim2.new(rel, 0, 1, 0)
+        if onChange then onChange(val) end
+    end
+
+    bar.InputBegan:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = true
+            ApplyInput(inp)
+        end
+    end)
+    UserInputService.InputEnded:Connect(function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1 then
+            dragging = false
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(inp)
+        if dragging and inp.UserInputType == Enum.UserInputType.MouseMovement then
+            ApplyInput(inp)
+        end
+    end)
+end
+
+local function RenderPage()
+    ClearPage()
+    page.Position = UDim2.fromOffset(18, 8)
+    TweenService:Create(page, TweenInfo.new(0.15, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+        Position = UDim2.fromOffset(8, 8)
+    }):Play()
+
+    if State.Tab == "Aimbot" then
+        MakeToggle("Team Check", function() return State.TeamCheck end, function(v) State.TeamCheck = v end, 0)
+        MakeToggle("Aimbot (Mouse4)", function() return State.AimEnabled end, function(v) State.AimEnabled = v end, 27)
+        MakeToggle("Aim Lock (Q)", function() return State.AimLock end, function(v)
+            State.AimLock = v
+            if not v then State.LockedPlayer = nil end
+        end, 54)
+        MakeToggle("Triggerbot", function() return State.Triggerbot end, function(v) State.Triggerbot = v end, 81)
+        MakeToggle("AutoShoot", function() return State.AutoShoot end, function(v) State.AutoShoot = v end, 108)
+        MakeToggle("FOV Çemberi", function() return State.ShowFOV end, function(v) State.ShowFOV = v end, 135)
+        MakeSlider("FOV Yarıçapı", 25, 420, State.FOV, 0, 163, function(v) State.FOV = v end)
+        MakeSlider("Smooth (1.00 Yumuşak -> 0.01 Sert)", 0.01, 1.00, State.Smooth, 2, 199, function(v) State.Smooth = v end)
+
+    elseif State.Tab == "Spin" then
+        MakeToggle("Spin (Karakter Döndür)", function() return State.SpinEnabled end, function(v) State.SpinEnabled = v end, 0)
+        MakeSlider("Spin Hızı", 1, 60, State.SpinSpeed, 0, 32, function(v) State.SpinSpeed = v end)
+        MakeToggle("Kafa Hedefi", function() return State.TargetPart == "Head" end, function(v)
+            State.TargetPart = v and "Head" or "HumanoidRootPart"
+        end, 70)
+
+    elseif State.Tab == "Dump" then
+        MakeButton("Silah & Gem Dump Yap (Konsol)", 0, function()
+            DumpWeaponsAndGems()
+        end)
+        MakeButton("Dump Silahları Al + Gem Ekle", 28, function()
+            ClaimDumpedWeaponsAndGems()
+        end)
+        MakeToggle("Oto Silah & Gem Al", function() return State.AutoGrabWeapons end, function(v)
+            State.AutoGrabWeapons = v
+        end, 56)
+        MakeToggle("Ekonomi Senkron", function() return State.EconomyEnabled end, function(v)
+            State.EconomyEnabled = v
+            SyncEconomy()
+        end, 83)
+        MakeButton("+100,000 Elmas Ekle", 112, function()
+            State.Diamonds = State.Diamonds + 100000
+            SyncEconomy()
+        end)
+        MakeButton("+500,000 Para Ekle", 140, function()
+            State.Cash = State.Cash + 500000
+            SyncEconomy()
+        end)
+
+    elseif State.Tab == "Wallhack" then
+        MakeToggle("Team Check", function() return State.TeamCheck end, function(v) State.TeamCheck = v end, 0)
+        MakeToggle("Wallhack (ESP)", function() return State.EspEnabled end, function(v) State.EspEnabled = v end, 28)
+        MakeToggle("Kutu Çizimi", function() return State.EspBoxes end, function(v) State.EspBoxes = v end, 56)
+        MakeToggle("Oyuncu Adı", function() return State.EspNames end, function(v) State.EspNames = v end, 84)
+        MakeToggle("Mesafe Bilgisi", function() return State.EspDistance end, function(v) State.EspDistance = v end, 112)
+
+    elseif State.Tab == "Skin" then
+        MakeToggle("Skin Changer", function() return State.SkinEnabled end, function(v)
+            State.SkinEnabled = v
+            if v then pcall(ApplySkin) end
+        end, 0)
+        MakeToggle("Neon Vurgu", function() return State.NeonAccent end, function(v)
+            State.NeonAccent = v
+            if State.SkinEnabled then pcall(ApplySkin) end
+        end, 28)
+        MakeButton("Tema: " .. SkinPresets[State.PresetIndex].Name, 56, function()
+            State.PresetIndex = (State.PresetIndex % #SkinPresets) + 1
+            if State.SkinEnabled then pcall(ApplySkin) end
+            RenderPage()
+        end)
+    end
+end
+
+local tabs = {
+    { id = "Aimbot", label = "Aimbot" },
+    { id = "Spin", label = "Spin" },
+    { id = "Dump", label = "Silah & Gem" },
+    { id = "Wallhack", label = "Wallhack" },
+    { id = "Skin", label = "Skin Changer" }
+}
+
+local tabButtons = {}
+for i, t in ipairs(tabs) do
+    local yPos = 6 + (i - 1) * 35
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(1, -14, 0, 29)
+    b.Position = UDim2.fromOffset(9, yPos)
+    b.BorderSizePixel = 0
+    b.Text = t.label
+    b.TextColor3 = Color3.fromRGB(245, 242, 255)
+    b.TextSize = 11
+    b.Font = Enum.Font.GothamBold
+    b.AutoButtonColor = false
+    b.Parent = sidebar
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 5)
+    tabButtons[t.id] = { Btn = b, Y = yPos + 3 }
+
+    b.MouseButton1Click:Connect(function()
+        State.Tab = t.id
+        for id, info in pairs(tabButtons) do
+            info.Btn.BackgroundColor3 = (id == t.id) and Color3.fromRGB(115, 42, 224) or Color3.fromRGB(28, 22, 46)
+        end
+        TweenService:Create(tabBar, TweenInfo.new(0.2, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+            Position = UDim2.fromOffset(3, tabButtons[t.id].Y)
+        }):Play()
+        RenderPage()
+    end)
+end
+
+for id, info in pairs(tabButtons) do
+    info.Btn.BackgroundColor3 = (id == State.Tab) and Color3.fromRGB(115, 42, 224) or Color3.fromRGB(28, 22, 46)
+end
+
+local function SetMenuOpen(open)
+    State.MenuOpen = open
+    if open then
+        main.Visible = true
+        winScale.Scale = 0.94
+        TweenService:Create(winScale, TweenInfo.new(0.18, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), {
+            Scale = 1
+        }):Play()
+    else
+        local tw = TweenService:Create(winScale, TweenInfo.new(0.13, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+            Scale = 0.94
+        })
+        tw:Play()
+        tw.Completed:Once(function()
+            if not State.MenuOpen then
+                main.Visible = false
+                winScale.Scale = 1
+            end
+        end)
+    end
+end
+
+card.MouseEnter:Connect(function()
+    State.Expanded = true
+    TweenService:Create(main, TweenInfo.new(0.18, Enum.EasingStyle.Quint), {
+        Size = UDim2.fromOffset(610, 365)
+    }):Play()
+end)
+
+card.MouseLeave:Connect(function()
+    State.Expanded = false
+    TweenService:Create(main, TweenInfo.new(0.18, Enum.EasingStyle.Quint), {
+        Size = UDim2.fromOffset(550, 315)
+    }):Play()
+end)
+
+UserInputService.InputBegan:Connect(function(inp, gp)
+    if inp.UserInputType == State.AimKey then
+        State.HoldingAim = true
+    end
+    if gp then return end
+    if inp.KeyCode == Enum.KeyCode.RightShift then
+        SetMenuOpen(not State.MenuOpen)
+    elseif inp.KeyCode == State.LockKey and State.AimLock then
+        if State.LockedPlayer then
+            State.LockedPlayer = nil
+        else
+            local found = GetAimTarget()
+            if found then State.LockedPlayer = found.Player end
+        end
+    end
+end)
+
+UserInputService.InputEnded:Connect(function(inp)
+    if inp.UserInputType == State.AimKey then
+        State.HoldingAim = false
+    end
+end)
+
+GuiService.MenuOpened:Connect(function()
+    sg.DisplayOrder = 2147483647
+    if State.MenuOpen then main.Visible = false end
+end)
+
+GuiService.MenuClosed:Connect(function()
+    sg.DisplayOrder = 2147483647
+    if State.MenuOpen then SetMenuOpen(true) end
+end)
+
+RenderPage()
+SyncEconomy()
+
+-- ============================================================================
+-- FOV, ESP & ANA DÖNGÜ
+-- ============================================================================
+local fovCircle = Drawing and Drawing.new("Circle")
+if fovCircle then
+    fovCircle.Thickness = 1.5
+    fovCircle.NumSides = 64
+    fovCircle.Filled = false
+    fovCircle.Color = Color3.fromRGB(185, 0, 255)
+end
+
+local espCache = {}
+local function AddEsp(plr)
+    if not Drawing or plr == LocalPlayer then return end
+    local box = Drawing.new("Square")
+    box.Thickness = 1.5
+    box.Filled = false
+    box.Color = Color3.fromRGB(239, 68, 68)
+
+    local lbl = Drawing.new("Text")
+    lbl.Size = 13
+    lbl.Center = true
+    lbl.Outline = true
+    lbl.Color = Color3.new(1, 1, 1)
+
+    espCache[plr] = { Box = box, Lbl = lbl }
+end
+
+local function RemoveEsp(plr)
+    local item = espCache[plr]
+    if item then
+        pcall(function() item.Box:Remove() end)
+        pcall(function() item.Lbl:Remove() end)
+        espCache[plr] = nil
+    end
+end
+
+for _, plr in ipairs(Players:GetPlayers()) do AddEsp(plr) end
+Players.PlayerAdded:Connect(AddEsp)
+Players.PlayerRemoving:Connect(RemoveEsp)
+
+task.spawn(function()
+    local shift = 0
+    while sg.Parent do
+        shift = (shift + 0.008) % 1
+        glowGrad.Offset = Vector2.new(shift - 0.5, 0)
+        RunService.RenderStepped:Wait()
+    end
+end)
+
+RunService.RenderStepped:Connect(function(dt)
+    local cam = GetCamera()
+    local mouse = UserInputService:GetMouseLocation()
+    local now = os.clock()
+
+    if fovCircle then
+        fovCircle.Visible = State.ShowFOV and State.AimEnabled
+        fovCircle.Radius = State.FOV
+        fovCircle.Position = Vector2.new(mouse.X, mouse.Y)
+        fovCircle.Color = (State.AimEnabled and State.HoldingAim) and Color3.fromRGB(0, 255, 255) or Color3.fromRGB(185, 0, 255)
+    end
+
+    statusBadge.Text = string.format("Elmas:%s | S:%.2f | FOV:%d", FormatNum(State.Diamonds), State.Smooth, State.FOV)
+
+    pcall(function() StepSpin(dt) end)
+
+    local target = GetAimTarget()
+    if cam and target and ((State.AimEnabled and State.HoldingAim) or (State.AimLock and State.LockedPlayer)) then
+        local cur = cam.CFrame
+        local goal = CFrame.lookAt(cur.Position, target.AimPart.Position)
+        local alpha = GetSmoothAlpha(State.Smooth)
+        cam.CFrame = cur:Lerp(goal, alpha)
+    end
+
+    if State.Triggerbot and (now - State.LastTrigger) >= 0.06 and IsCursorOnEnemy() then
+        State.LastTrigger = now
+        FirePrimaryClick()
+    end
+
+    if State.AutoShoot and target and (now - State.LastShot) >= 0.09 and cam then
+        local sp, vis = cam:WorldToViewportPoint(target.AimPart.Position)
+        if vis and sp.Z > 0 and (Vector2.new(sp.X, sp.Y) - Vector2.new(mouse.X, mouse.Y)).Magnitude <= 35 then
+            State.LastShot = now
+            FirePrimaryClick()
+        end
+    end
+
+    if cam then
+        for plr, item in pairs(espCache) do
+            local shown = false
+            local data = GetRigData(plr)
+            if State.EspEnabled and IsEnemy(plr) and data then
+                local dist = math.floor((data.RootPart.Position - cam.CFrame.Position).Magnitude)
+                if dist <= State.MaxDistance then
+                    local sp, onScreen = cam:WorldToViewportPoint(data.RootPart.Position)
+                    if onScreen and sp.Z > 0 then
+                        shown = true
+                        local sc = 900 / math.max(sp.Z, 1)
+                        local w = math.clamp(sc * 1.1, 16, 175)
+                        local h = math.clamp(sc * 1.8, 26, 255)
+
+                        item.Box.Visible = State.EspBoxes
+                        item.Box.Size = Vector2.new(w, h)
+                        item.Box.Position = Vector2.new(sp.X - w / 2, sp.Y - h / 2)
+
+                        local parts = {}
+                        if State.EspNames then table.insert(parts, plr.Name) end
+                        if State.EspDistance then table.insert(parts, dist .. "m") end
+
+                        item.Lbl.Visible = (#parts > 0)
+                        item.Lbl.Text = table.concat(parts, " ")
+                        item.Lbl.Position = Vector2.new(sp.X, sp.Y - h / 2 - 14)
+                    end
+                end
+            end
+
+            if not shown then
+                item.Box.Visible = false
+                item.Lbl.Visible = false
+            end
+        end
+    end
+
+    if State.SkinEnabled and (now - State.LastSkin) >= 0.7 then
+        State.LastSkin = now
+        pcall(ApplySkin)
+    end
+
+    if State.EconomyEnabled and (now - State.LastEconomy) >= 0.5 then
+        State.LastEconomy = now
+        SyncEconomy()
+    end
+
+    if State.AutoGrabWeapons and (now - State.LastGrab) >= 1.5 then
+        State.LastGrab = now
+        pcall(ClaimDumpedWeaponsAndGems)
+    end
+end)
